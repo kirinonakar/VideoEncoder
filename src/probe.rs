@@ -48,11 +48,15 @@ pub struct StreamTags {
 pub struct SideData {
     #[serde(default)]
     pub rotation: Option<f64>,
+    #[serde(default)]
+    displaymatrix: String,
 }
 #[derive(Debug, Default, Deserialize)]
 pub struct Disposition {
     #[serde(default)]
     pub attached_pic: i32,
+    #[serde(default, rename = "default")]
+    primary: i32,
 }
 #[derive(Debug, Default, Deserialize)]
 pub struct Format {
@@ -71,8 +75,108 @@ pub struct Media {
     #[serde(default)]
     pub streams: Vec<Stream>,
     #[serde(default)]
+    stream_groups: Vec<StreamGroup>,
+    #[serde(default)]
     pub format: Format,
 }
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type")]
+enum StreamGroup {
+    #[serde(rename = "Tile Grid")]
+    TileGrid {
+        disposition: Disposition,
+        streams: Vec<StreamIndex>,
+        components: Vec<TileGrid>,
+    },
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Debug, Deserialize)]
+struct StreamIndex {
+    index: u32,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct TileGrid {
+    pub width: u32,
+    pub height: u32,
+    pub horizontal_offset: u32,
+    pub vertical_offset: u32,
+    subcomponents: Vec<TileOffset>,
+    #[serde(default)]
+    side_data_list: Vec<SideData>,
+}
+
+#[derive(Debug, Deserialize)]
+struct TileOffset {
+    stream_index: usize,
+    tile_horizontal_offset: i32,
+    tile_vertical_offset: i32,
+}
+
+pub struct ImageGrid<'a> {
+    pub canvas: &'a TileGrid,
+    pub tiles: Vec<ImageTile>,
+}
+
+pub struct ImageTile {
+    pub stream: u32,
+    pub x: i32,
+    pub y: i32,
+}
+
+pub struct ConversionSource<'a> {
+    pub video: &'a Stream,
+    pub grid: Option<ImageGrid<'a>>,
+}
+
+impl TileGrid {
+    pub fn orientation_filter(&self) -> &'static str {
+        let Some((side, rotation)) = self
+            .side_data_list
+            .iter()
+            .find_map(|side| side.rotation.map(|rotation| (side, rotation)))
+        else {
+            return "";
+        };
+        // The HEIF display matrix belongs to the assembled image. Use its signs to
+        // distinguish mirrored orientations, which can have the same reported angle.
+        let mut matrix = side
+            .displaymatrix
+            .lines()
+            .filter_map(|line| line.split_once(':'))
+            .flat_map(|(_, row)| row.split_whitespace().map(str::parse::<i32>));
+        let first = matrix.next().and_then(Result::ok).unwrap_or(-1);
+        let mut second_row = matrix.skip(2);
+        let fourth = second_row.next().and_then(Result::ok).unwrap_or(0);
+        let fifth = second_row.next().and_then(Result::ok);
+        match (rotation.round() as i32).rem_euclid(360) {
+            90 if fourth < 0 => ",transpose=clock_flip",
+            90 => ",transpose=cclock",
+            180 if first >= 0 => ",vflip",
+            180 if fifth.is_some_and(|value| value >= 0) => ",hflip",
+            180 => ",hflip,vflip",
+            270 if fourth > 0 => ",transpose=cclock_flip",
+            270 => ",transpose=clock",
+            _ if fifth.is_some_and(|value| value < 0) => ",vflip",
+            _ => "",
+        }
+    }
+}
+
+impl ConversionSource<'_> {
+    pub fn image_size(&self) -> LocalizedText {
+        if let Some(grid) = &self.grid {
+            let canvas = grid.canvas;
+            image_size(canvas.width, canvas.height, &canvas.side_data_list)
+        } else {
+            source_size(self.video)
+        }
+    }
+}
+
 impl Media {
     pub fn video(&self) -> Result<&Stream> {
         self.streams
@@ -91,6 +195,73 @@ impl Media {
             .or_else(|| self.video().ok()?.duration.as_deref()?.parse().ok())
             .unwrap_or(0.0)
     }
+
+    pub fn conversion_source(&self, path: &Path) -> Result<ConversionSource<'_>> {
+        if is_heif(path) {
+            if let Some((components, streams)) =
+                self.stream_groups.iter().find_map(|group| match group {
+                    StreamGroup::TileGrid {
+                        disposition,
+                        streams,
+                        components,
+                    } if disposition.primary != 0 => Some((components, streams)),
+                    _ => None,
+                })
+            {
+                let invalid_grid = || {
+                    message!(
+                        "Could not read the main HEIF image grid",
+                        "HEIF 대표 이미지의 타일 정보를 읽을 수 없습니다"
+                    )
+                };
+                let canvas = components.first().context(invalid_grid())?;
+                ensure!(canvas.width > 0 && canvas.height > 0, invalid_grid());
+                let tiles = canvas
+                    .subcomponents
+                    .iter()
+                    .map(|tile| {
+                        // Tile offsets use group-local indices, while filters use file stream indices.
+                        let stream = streams.get(tile.stream_index).context(invalid_grid())?;
+                        ensure!(
+                            tile.tile_horizontal_offset >= 0 && tile.tile_vertical_offset >= 0,
+                            invalid_grid()
+                        );
+                        Ok(ImageTile {
+                            stream: stream.index,
+                            x: tile.tile_horizontal_offset,
+                            y: tile.tile_vertical_offset,
+                        })
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                let first = tiles.first().context(invalid_grid())?;
+                let video = self
+                    .streams
+                    .iter()
+                    .find(|stream| stream.index == first.stream)
+                    .context(invalid_grid())?;
+                return Ok(ConversionSource {
+                    video,
+                    grid: Some(ImageGrid { canvas, tiles }),
+                });
+            }
+            if let Some(video) = self.streams.iter().find(|stream| {
+                stream.codec_type == "video"
+                    && stream.disposition.primary != 0
+                    && stream.disposition.attached_pic == 0
+            }) {
+                return Ok(ConversionSource { video, grid: None });
+            }
+        }
+        Ok(ConversionSource {
+            video: source_video(self)?,
+            grid: None,
+        })
+    }
+}
+
+pub fn is_heif(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("heic") || ext.eq_ignore_ascii_case("heif"))
 }
 
 pub fn resolve_tool(ffmpeg: &str, name: &str) -> Option<PathBuf> {
@@ -146,10 +317,13 @@ pub async fn analyze(ffmpeg: &str, path: &Path, cancel: &Cancel) -> Result<Media
         "-show_format",
         "-of",
         "json",
-    ])
-    .args(input_options(path).await)
-    .arg(path)
-    .stdin(Stdio::null());
+    ]);
+    if is_heif(path) {
+        cmd.arg("-show_stream_groups");
+    }
+    cmd.args(input_options(path).await)
+        .arg(path)
+        .stdin(Stdio::null());
     let output = tokio::select! {
         result = cmd.output() => result.context(message!("Could not run ffprobe", "FFprobe 실행 실패"))?,
         _ = cancel.cancelled() => anyhow::bail!(message!("Job cancelled", "작업 취소됨")),
@@ -294,15 +468,19 @@ pub async fn source_info(ffmpeg: &str, path: &Path, cancel: &Cancel) -> Result<L
 
 pub async fn image_info(ffmpeg: &str, path: &Path, cancel: &Cancel) -> Result<LocalizedText> {
     let media = analyze(ffmpeg, path, cancel).await?;
-    Ok(source_size(source_video(&media)?))
+    Ok(media.conversion_source(path)?.image_size())
 }
 
 fn source_size(video: &Stream) -> LocalizedText {
-    let rotation = video.side_data_list.iter().find_map(|side| side.rotation);
+    image_size(video.width, video.height, &video.side_data_list)
+}
+
+fn image_size(width: u32, height: u32, side_data: &[SideData]) -> LocalizedText {
+    let rotation = side_data.iter().find_map(|side| side.rotation);
     let (width, height) = if rotation.is_some_and(|angle| angle.abs() % 180.0 == 90.0) {
-        (video.height, video.width)
+        (height, width)
     } else {
-        (video.width, video.height)
+        (width, height)
     };
     if width > 0 && height > 0 {
         LocalizedText::same(format!("{width} × {height} px"))

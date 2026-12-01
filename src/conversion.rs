@@ -9,10 +9,11 @@ use tokio::process::Command;
 
 const ANIMATION_SOURCE_EXTENSIONS: &[&str] = &[
     "mp4", "mkv", "avi", "mov", "wmv", "flv", "mpg", "mpeg", "webm", "m4v", "gif", "webp", "avif",
-    "apng", "png", "jxl",
+    "apng", "png", "jxl", "heic", "heif",
 ];
 const IMAGE_SOURCE_EXTENSIONS: &[&str] = &[
-    "png", "jpg", "jpeg", "bmp", "tif", "tiff", "gif", "webp", "avif", "jxl", "apng",
+    "png", "jpg", "jpeg", "bmp", "tif", "tiff", "gif", "webp", "avif", "jxl", "apng", "heic",
+    "heif",
 ];
 
 #[derive(Clone, Copy)]
@@ -132,11 +133,14 @@ impl ImageOptions {
         self,
         cmd: &mut Command,
         media: &probe::Media,
-        video: &probe::Stream,
+        source: &probe::ConversionSource<'_>,
         filter: &str,
     ) {
+        let video = source.video;
         let avif_alpha = probe::still_avif_alpha(media, video);
-        let input = if let Some(alpha) = avif_alpha {
+        let input = if let Some(grid) = &source.grid {
+            grid_filter(grid, filter)
+        } else if let Some(alpha) = avif_alpha {
             format!("[0:{}][0:{}]alphamerge,{filter}", video.index, alpha.index)
         } else {
             format!("[0:{}]{filter}", video.index)
@@ -307,7 +311,7 @@ impl ConversionJob {
         on_progress: impl Fn(Progress),
     ) -> Result<PathBuf> {
         let media = probe::analyze(ffmpeg, &self.source, cancel).await?;
-        let video = probe::source_video(&media)?;
+        let source = media.conversion_source(&self.source)?;
         let mut cmd = encoder::command(ffmpeg);
         cmd.args([
             "-hide_banner",
@@ -318,22 +322,54 @@ impl ConversionJob {
             "empty_output",
             "-xerror",
         ]);
+        if source.grid.is_some() {
+            // Decode each tile in its stored orientation with one decoder thread per tile.
+            cmd.args(["-noautorotate", "-threads", "1"]);
+        }
         cmd.args(probe::input_options(&self.source).await)
             .arg("-i")
             .arg(&self.source);
         let filter = self.resize.filter();
         let duration = match self.format {
             ConversionFormat::Image(options) => {
-                options.configure(&mut cmd, &media, video, &filter);
+                options.configure(&mut cmd, &media, &source, &filter);
                 0.0
             }
             ConversionFormat::Animation(format) => {
-                format.configure(&mut cmd, video, &filter);
-                probe::source_duration(&media, video).unwrap_or_default() as f32
+                format.configure(&mut cmd, &source, &filter);
+                probe::source_duration(&media, source.video).unwrap_or_default() as f32
             }
         };
         encoder::run_to_output(cmd, &self.output_path(), duration, cancel, on_progress).await
     }
+}
+
+fn grid_filter(grid: &probe::ImageGrid<'_>, filter: &str) -> String {
+    let mut input = String::new();
+    let mut positions = Vec::with_capacity(grid.tiles.len());
+    for tile in &grid.tiles {
+        input.push_str(&format!("[0:{}]", tile.stream));
+        positions.push(format!("{}_{}", tile.x, tile.y));
+    }
+    if grid.tiles.len() > 1 {
+        input.push_str(&format!(
+            "xstack=inputs={}:layout={}:fill=black,",
+            grid.tiles.len(),
+            positions.join("|")
+        ));
+    }
+    let canvas = grid.canvas;
+    // Edge tiles can extend past the visible image. Crop before applying orientation or resize.
+    input.push_str(&format!(
+        "crop={}:{}:{}:{}:exact=1{},setsar=1,{}",
+        canvas.width,
+        canvas.height,
+        canvas.horizontal_offset,
+        canvas.vertical_offset,
+        canvas.orientation_filter(),
+        filter
+    ));
+    input
 }
 
 fn gif_filter(cmd: &mut Command, input: &str) {
@@ -345,17 +381,26 @@ fn gif_filter(cmd: &mut Command, input: &str) {
 }
 
 impl AnimationFormat {
-    fn configure(self, cmd: &mut Command, video: &probe::Stream, filter: &str) {
-        if matches!(self, Self::Gif) {
+    fn configure(self, cmd: &mut Command, source: &probe::ConversionSource<'_>, filter: &str) {
+        let video = source.video;
+        let filter = match self {
+            Self::Webp => format!("format=bgra,{filter}"),
+            // Let libjxl_anim derive frame durations from the presentation timestamps.
+            Self::Jxl => format!("{filter},setpts=PTS:strip_fps=1"),
+            _ => filter.to_owned(),
+        };
+        if let Some(grid) = &source.grid {
+            let input = grid_filter(grid, &filter);
+            if matches!(self, Self::Gif) {
+                gif_filter(cmd, &input);
+            } else {
+                cmd.arg("-filter_complex").arg(format!("{input}[image]"));
+                cmd.args(["-map", "[image]"]);
+            }
+        } else if matches!(self, Self::Gif) {
             gif_filter(cmd, &format!("[0:{}]{filter}", video.index));
         } else {
             cmd.arg("-map").arg(format!("0:{}", video.index));
-            let filter = match self {
-                Self::Webp => format!("format=bgra,{filter}"),
-                // Let libjxl_anim derive frame durations from the presentation timestamps.
-                Self::Jxl => format!("{filter},setpts=PTS:strip_fps=1"),
-                _ => filter.to_owned(),
-            };
             cmd.arg("-vf").arg(filter);
         }
         match self {

@@ -75,6 +75,49 @@ async fn check_frames(ffmpeg: &str, path: &Path, size: (u64, u64), count: u64) {
     }
 }
 
+#[test]
+fn heif_conversion_maps_the_primary_grid_and_crops_before_rotation() {
+    let probe = serde_json::json!({
+        "streams": [
+            { "index": 0, "codec_type": "video", "width": 160, "height": 120 },
+            { "index": 3, "codec_type": "video", "width": 512, "height": 512 },
+            { "index": 5, "codec_type": "video", "width": 512, "height": 512 }
+        ],
+        "stream_groups": [{
+            "type": "Tile Grid",
+            "disposition": { "default": 0 },
+            "streams": [{ "index": 0 }],
+            "components": []
+        }, {
+            "type": "Tile Grid",
+            "disposition": { "default": 1 },
+            "streams": [{ "index": 3 }, { "index": 5 }],
+            "components": [{
+                "width": 1000,
+                "height": 500,
+                "horizontal_offset": 0,
+                "vertical_offset": 0,
+                "subcomponents": [
+                    { "stream_index": 1, "tile_horizontal_offset": 0, "tile_vertical_offset": 0 },
+                    { "stream_index": 0, "tile_horizontal_offset": 512, "tile_vertical_offset": 0 }
+                ],
+                "side_data_list": [{
+                    "rotation": -90,
+                    "displaymatrix": "\n00000000: 0 65536 0\n00000001: -65536 0 0\n00000002: 0 0 1073741824\n"
+                }]
+            }]
+        }]
+    });
+    let media: probe::Media = serde_json::from_value(probe).unwrap();
+    let source = media.conversion_source(Path::new("photo.HEIC")).unwrap();
+    assert_eq!(source.video.index, 5);
+    assert_eq!(source.image_size().english.as_str(), "500 × 1000 px");
+    assert_eq!(
+        grid_filter(&source.grid.unwrap(), "null"),
+        "[0:5][0:3]xstack=inputs=2:layout=0_0|512_0:fill=black,crop=1000:500:0:0:exact=1,transpose=clock,setsar=1,null"
+    );
+}
+
 #[tokio::test]
 #[ignore = "Requires FFmpeg/FFprobe with animated WebP decoding, libwebp, libaom-av1 and libjxl_anim"]
 async fn converts_all_formats_with_resize_and_preserves_animation() {

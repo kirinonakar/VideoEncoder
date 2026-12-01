@@ -204,7 +204,7 @@ impl Queue {
                     if cancel.stopped() {
                         break;
                     }
-                    let info = if image_mode {
+                    let info = if image_mode || probe::is_heif(&path) {
                         probe::image_info(&ffmpeg, &path, &cancel).await
                     } else {
                         probe::source_info(&ffmpeg, &path, &cancel).await
