@@ -113,6 +113,10 @@ pub fn setup(
             let Some(ui) = weak.upgrade() else {
                 return;
             };
+            if ui.get_merge_tab_active() {
+                ui.invoke_merge_files_dropped(paths_str);
+                return;
+            }
             if ui.get_conversion_tab_active() {
                 ui.invoke_conversion_files_dropped(paths_str);
                 return;
@@ -567,7 +571,7 @@ fn launch_edit(
     workers: &Arc<Mutex<Vec<JoinHandle<()>>>>,
     taskbar: TaskbarProgress,
 ) {
-    if ui.get_is_encoding() || ui.get_edit_busy() || ui.get_conversion_busy() {
+    if !ui.get_jobs_idle() {
         return;
     }
     let ffmpeg = ui.get_ffmpeg_path().to_string();

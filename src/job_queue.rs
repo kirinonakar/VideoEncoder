@@ -152,7 +152,7 @@ fn start(
     workers: &Arc<Mutex<Vec<JoinHandle<()>>>>,
     taskbar: TaskbarProgress,
 ) {
-    if ui.get_is_encoding() || ui.get_edit_busy() || ui.get_conversion_busy() {
+    if !ui.get_jobs_idle() {
         return;
     }
     let ffmpeg = ui.get_ffmpeg_path().to_string();

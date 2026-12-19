@@ -5,6 +5,7 @@ mod editor;
 mod encoder;
 mod job_queue;
 mod language;
+mod merge;
 mod output;
 mod playback_range;
 mod preview;
@@ -60,6 +61,8 @@ async fn main() -> anyhow::Result<()> {
         workers.clone(),
         taskbar.clone(),
     );
+    let merge_cancel = encoder::Cancel::default();
+    merge::setup(&ui, merge_cancel.clone(), workers.clone(), taskbar.clone());
     let preview = editor::setup(
         &ui,
         queue,
@@ -72,6 +75,7 @@ async fn main() -> anyhow::Result<()> {
     batch_cancel.stop();
     edit_cancel.stop();
     conversion_cancel.stop();
+    merge_cancel.stop();
     probe_cancel.stop();
     preview.stop_playback();
     let handles = std::mem::take(&mut *workers.lock().unwrap());

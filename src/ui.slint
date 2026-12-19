@@ -224,7 +224,8 @@ export component MainWindow inherits Window {
     in property <[string]> preset-names;
     in-out property <int> preset-index;
     in-out property <string> preset-name;
-    out property <bool> preset-options-enabled: !is-encoding && !edit-busy && !conversion-busy;
+    out property <bool> jobs-idle: !is-encoding && !edit-busy && !conversion-busy && !merge-busy;
+    out property <bool> preset-options-enabled: jobs-idle;
     
     // Custom callback for D&D trigger from Rust
     callback files-dropped(string);
@@ -300,7 +301,24 @@ export component MainWindow inherits Window {
     callback start-conversion(bool);
     callback cancel-conversion();
     in-out property <int> active-tab;
-    out property <bool> conversion-tab-active: active-tab == 2;
+    out property <bool> conversion-tab-active: active-tab == 3;
+    out property <bool> merge-tab-active: active-tab == 2;
+    in-out property <[string]> merge-files;
+    in-out property <bool> merge-descending;
+    in-out property <bool> merge-busy;
+    in-out property <bool> merge-fallback;
+    in-out property <string> merge-folder;
+    in-out property <float> merge-progress;
+    in-out property <LocalizedText> merge-status;
+    callback merge-files-dropped(string);
+    callback pick-merge-files();
+    callback pick-merge-folder();
+    callback choose-merge-output();
+    callback sort-merge();
+    callback remove-merge(int);
+    callback clear-merge();
+    callback start-merge();
+    callback cancel-merge();
     in-out property <[ConversionItem]> conversion-jobs;
     in-out property <int> conversion-mode;
     in-out property <int> conversion-format: 2;
@@ -677,7 +695,7 @@ export component MainWindow inherits Window {
             Button {
                 text: AppLanguage.tr("Start encoding", "인코딩 시작");
                 primary: true;
-                enabled: !is-encoding && !edit-busy && !conversion-busy && file-list.length > 0;
+                enabled: jobs-idle && file-list.length > 0;
                 clicked => { start-encoding(); }
                 height: 36px;
                 width: 180px;
@@ -690,7 +708,7 @@ export component MainWindow inherits Window {
                 height: 36px;
                 width: 120px;
             }
-            Button { text: AppLanguage.tr("Retry failed", "실패만 재시도"); enabled: !is-encoding && !edit-busy && !conversion-busy; clicked => { retry-failed(); } }
+            Button { text: AppLanguage.tr("Retry failed", "실패만 재시도"); enabled: jobs-idle; clicked => { retry-failed(); } }
         }
                 }
             }
@@ -1009,7 +1027,7 @@ export component MainWindow inherits Window {
                         Button {
                             text: AppLanguage.tr("Apply edits", "편집 실행");
                             primary: true;
-                            enabled: video-loaded && !edit-busy && !is-encoding && !conversion-busy && (trim-end - trim-start) > 0.05;
+                            enabled: video-loaded && jobs-idle && (trim-end - trim-start) > 0.05;
                             clicked => { run-edit(); }
                         }
                         Button { text: AppLanguage.tr("Cancel edit", "편집 작업 취소"); enabled: edit-busy; clicked => { cancel-edit(); } }
@@ -1030,13 +1048,84 @@ export component MainWindow inherits Window {
             }
 
             Tab {
+                title: AppLanguage.tr("Merge", "합치기");
+                VerticalBox {
+                    padding: 12px;
+                    spacing: 12px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text { text: AppLanguage.tr("Output folder", "출력 폴더"); color: AppTheme.text; vertical-alignment: center; }
+                        LineEdit {
+                            text <=> root.merge-folder;
+                            enabled: !merge-busy;
+                            horizontal-stretch: 1;
+                            placeholder-text: AppLanguage.tr("First video's folder", "첫 번째 영상과 같은 폴더");
+                        }
+                        Button { text: AppLanguage.tr("Choose", "선택"); enabled: !merge-busy; clicked => { choose-merge-output(); } }
+                    }
+                    Text {
+                        text: AppLanguage.tr("Merge in list order without re-encoding. Uses the first video track and all audio tracks. Subtitles are excluded.", "목록 순서대로 첫 번째 영상 트랙과 모든 오디오 트랙을 무인코딩으로 합칩니다. 자막은 제외됩니다.");
+                        color: AppTheme.text;
+                        wrap: word-wrap;
+                    }
+                    CheckBox {
+                        enabled: !merge-busy;
+                        checked <=> root.merge-fallback;
+                        text: AppLanguage.tr("Allow H.264 re-encoding for incompatible inputs (first audio only, AAC)", "호환되지 않는 경우 H.264 재인코딩 허용 (첫 오디오만 AAC로 변환)");
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text { text: AppLanguage.tr("Videos (", "영상 목록 (") + merge-files.length + ")"; color: AppTheme.text; font-weight: 600; font-size: 16px; vertical-alignment: center; }
+                        Rectangle { horizontal-stretch: 1; }
+                        Button { text: AppLanguage.tr("File name ", "파일명 ") + (merge-descending ? "↓" : "↑"); enabled: !merge-busy; clicked => { sort-merge(); } }
+                        Button { text: AppLanguage.tr("Add files", "파일 추가"); enabled: !merge-busy; clicked => { pick-merge-files(); } }
+                        Button { text: AppLanguage.tr("Add folder", "폴더 추가"); enabled: !merge-busy; clicked => { pick-merge-folder(); } }
+                        Button { text: AppLanguage.tr("Clear", "목록 비우기"); enabled: !merge-busy && merge-files.length > 0; clicked => { clear-merge(); } }
+                    }
+                    Rectangle {
+                        vertical-stretch: 1;
+                        background: AppTheme.subtle-surface;
+                        border-color: AppTheme.separator;
+                        border-width: 1px;
+                        border-radius: 6px;
+                        if merge-files.length == 0 : Text {
+                            text: AppLanguage.tr("Drop videos or folders here", "영상이나 폴더를 여기에 끌어 놓으세요");
+                            color: AppTheme.muted;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        ScrollView {
+                            VerticalLayout {
+                                padding: 8px;
+                                spacing: 6px;
+                                alignment: start;
+                                for path[index] in root.merge-files : HorizontalLayout {
+                                    spacing: 8px;
+                                    Text { text: index + 1; width: 46px; color: AppTheme.accent; vertical-alignment: center; }
+                                    QueueSource { path: path; }
+                                    Button { text: AppLanguage.tr("Remove", "제거"); enabled: !merge-busy; clicked => { remove-merge(index); } }
+                                }
+                            }
+                        }
+                    }
+                    ProgressIndicator { progress: merge-progress; height: 8px; }
+                    Text { text: AppLanguage.text(merge-status); color: AppTheme.text; wrap: char-wrap; max-height: 72px; overflow: elide; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Button { text: AppLanguage.tr("Merge", "합치기"); primary: true; enabled: jobs-idle && merge-files.length >= 2; clicked => { start-merge(); } }
+                        Button { text: AppLanguage.tr("Cancel", "취소"); enabled: merge-busy; clicked => { cancel-merge(); } }
+                    }
+                }
+            }
+
+            Tab {
                 title: AppLanguage.tr("Convert", "변환");
 
                 ConversionTab {
                     jobs: root.conversion-jobs;
                     output-folder <=> root.conversion-output-folder;
                     busy: root.conversion-busy;
-                    other-job-running: root.is-encoding || root.edit-busy;
+                    other-job-running: root.is-encoding || root.edit-busy || root.merge-busy;
                     progress: root.conversion-progress;
                     status: root.conversion-status;
                     detail: root.conversion-detail;

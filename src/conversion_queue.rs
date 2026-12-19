@@ -219,7 +219,7 @@ impl Queue {
     }
 
     fn start(&self, ui: &MainWindow, retry: bool, cancel: Cancel, taskbar: TaskbarProgress) {
-        if ui.get_conversion_busy() || ui.get_is_encoding() || ui.get_edit_busy() {
+        if !ui.get_jobs_idle() {
             return;
         }
         self.requeue_completed(ui);

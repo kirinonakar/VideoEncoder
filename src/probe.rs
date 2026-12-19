@@ -21,6 +21,18 @@ pub struct Stream {
     #[serde(default)]
     pub pix_fmt: String,
     #[serde(default)]
+    pub time_base: String,
+    #[serde(default)]
+    pub sample_rate: String,
+    #[serde(default)]
+    pub channels: u32,
+    #[serde(default)]
+    pub channel_layout: String,
+    #[serde(default)]
+    pub extradata_hash: String,
+    #[serde(default)]
+    pub sample_aspect_ratio: String,
+    #[serde(default)]
     pub tags: StreamTags,
     #[serde(default)]
     pub width: u32,
@@ -314,6 +326,8 @@ pub async fn analyze(ffmpeg: &str, path: &Path, cancel: &Cancel) -> Result<Media
         "-v",
         "error",
         "-show_streams",
+        "-show_data_hash",
+        "sha256",
         "-show_format",
         "-of",
         "json",

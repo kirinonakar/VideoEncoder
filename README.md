@@ -77,6 +77,14 @@ Download the latest build from the [Releases Page](https://github.com/kirinonaka
 -   **Playback Limit / Rewind**: **Limit playback** constrains seeking and playback to the selected range. Rewind jumps to the video start, or to the range start while limited, preserving play/pause state.
 -   **Live Feedback**: Crop coordinates, output resolution, progress bar and status messages are updated in real time, and running jobs can be cancelled.
 
+## Merge videos
+
+Open **Merge** after **Trim / Crop** and add at least two videos or drop a folder. The list sorts by file name automatically, so `clip2.mp4` comes before `clip10.mp4`. Click **File name** to reverse the order. **Merge** joins the videos from top to bottom.
+
+- The default uses FFmpeg stream copy for the first video track and all audio tracks. Subtitles are excluded. If track layouts, codecs, time bases or other stream settings differ, the app reports the incompatible file.
+- Enable **Allow H.264 re-encoding** to handle incompatible inputs. This requires `libx264` and produces an MP4 at the first video's resolution with padding as needed. It uses the first audio track in stereo AAC and adds silence for clips without audio if other clips have sound.
+- The output is named `{first_name}_merged` in the first video's folder unless you choose another folder. Stream copy uses MP4 for MP4/M4V, MOV for MOV, WebM for WebM and MKV otherwise. Existing files are preserved.
+
 ## Animation and Image Conversion
 
 -   Choose **Animation** or **Image** in the **Convert** tab, then add files or a folder. **Animation** keeps multiple frames and offers GIF, WebP, AVIF, and JPEG XL (JXL). **Image** writes a single frame to PNG, JPEG, BMP, TIFF, GIF, WebP, AVIF, or JPEG XL. For an animated source in **Image** mode, it uses the first frame.

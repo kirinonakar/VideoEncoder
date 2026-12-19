@@ -94,6 +94,7 @@ fn render_dropped_files() {
         workers.clone(),
         taskbar.clone(),
     );
+    crate::merge::setup(&ui, Cancel::default(), workers.clone(), taskbar.clone());
     let preview = editor::setup(&ui, queue.clone(), Cancel::default(), workers, taskbar);
     ui.set_ffmpeg_path("".into());
     window.set_size(slint::PhysicalSize::new(900, 800));
@@ -221,6 +222,32 @@ fn render_dropped_files() {
     assert_eq!(ui.get_job_list().row_count(), 0);
     render();
     ui.set_active_tab(2);
+    assert!(ui.get_merge_tab_active());
+    let ten = directory.join("clip10.mp4");
+    let two = directory.join("clip2.mp4");
+    std::fs::write(&ten, []).unwrap();
+    std::fs::write(&two, []).unwrap();
+    ui.invoke_files_dropped(
+        format!("{}|{}|{}", ten.display(), two.display(), ten.display()).into(),
+    );
+    assert_eq!(ui.get_merge_files().row_count(), 2);
+    assert_eq!(
+        ui.get_merge_files().row_data(0).unwrap().as_str(),
+        two.to_str().unwrap()
+    );
+    render();
+    ui.invoke_sort_merge();
+    assert_eq!(
+        ui.get_merge_files().row_data(0).unwrap().as_str(),
+        ten.to_str().unwrap()
+    );
+    ui.invoke_remove_merge(0);
+    assert_eq!(ui.get_merge_files().row_count(), 1);
+    ui.invoke_clear_merge();
+    assert_eq!(ui.get_merge_files().row_count(), 0);
+    std::fs::remove_file(two).unwrap();
+    std::fs::remove_file(ten).unwrap();
+    ui.set_active_tab(3);
     assert!(ui.get_conversion_tab_active());
     let other = directory.join("second.gif");
     std::fs::write(&other, []).unwrap();
@@ -421,7 +448,7 @@ fn check_conversion_batch(ui: &MainWindow, events: &mpsc::Receiver<Event>) {
         encoding_jobs.row_data(1).unwrap().source_info.english,
         "96 × 64 px · 00:00:00.400"
     );
-    ui.set_active_tab(2);
+    ui.set_active_tab(3);
     ui.set_conversion_height("".into());
     ui.set_conversion_width("48".into());
     ui.set_output_folder(scratch.0.to_string_lossy().as_ref().into());
